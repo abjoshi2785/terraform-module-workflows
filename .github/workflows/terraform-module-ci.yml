@@ -1,0 +1,150 @@
+name: terraform-module-ci
+
+on:
+  workflow_call:
+    inputs:
+      terraform_version:
+        required: false
+        type: string
+        default: "1.9.8"
+      tofu_version:
+        required: false
+        type: string
+        default: "1.10.2"
+      working_dir:
+        required: false
+        type: string
+        default: "."
+      checkov_skip_check:
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: Generate README docs
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show module version
+        run: cat ${{ inputs.working_dir }}/VERSION
+
+      - name: Generate Terraform Docs
+        uses: terraform-docs/gh-actions@v1.4.1
+        with:
+          working-dir: ${{ inputs.working_dir }}
+          config-file: ${{ inputs.working_dir }}/.terraform-docs.yml
+          output-file: README.md
+          output-method: inject
+          git-push: true
+
+  validate-test:
+    name: Validate and test (${{ matrix.cli }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cli: [terraform, opentofu]
+
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_dir }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show module version
+        run: cat VERSION
+
+      - name: Setup Terraform
+        if: matrix.cli == 'terraform'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ inputs.terraform_version }}
+
+      - name: Setup OpenTofu
+        if: matrix.cli == 'opentofu'
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: ${{ inputs.tofu_version }}
+
+      - name: Terraform fmt check
+        if: matrix.cli == 'terraform'
+        run: terraform fmt -check -recursive
+
+      - name: OpenTofu fmt check
+        if: matrix.cli == 'opentofu'
+        run: tofu fmt -check -recursive
+
+      - name: Terraform init
+        if: matrix.cli == 'terraform'
+        run: terraform init -backend=false
+
+      - name: OpenTofu init
+        if: matrix.cli == 'opentofu'
+        run: tofu init -backend=false
+
+      - name: Terraform validate
+        if: matrix.cli == 'terraform'
+        run: terraform validate
+
+      - name: OpenTofu validate
+        if: matrix.cli == 'opentofu'
+        run: tofu validate
+
+      - name: Terraform test
+        if: matrix.cli == 'terraform'
+        run: terraform test
+
+      - name: OpenTofu test
+        if: matrix.cli == 'opentofu'
+        run: tofu test
+
+  security:
+    name: Lint and security scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_dir }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show module version
+        run: cat VERSION
+
+      - name: Setup TFLint
+        uses: terraform-linters/setup-tflint@v4
+
+      - name: Show TFLint version
+        run: tflint --version
+
+      - name: Init TFLint
+        run: tflint --init
+
+      - name: Run TFLint
+        run: tflint --recursive
+
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: ${{ inputs.working_dir }}
+          framework: terraform
+          quiet: true
+          skip_check: ${{ inputs.checkov_skip_check }}
